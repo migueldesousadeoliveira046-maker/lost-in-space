@@ -213,6 +213,59 @@ function andar(dt){
   if(livre(x,p.z)) p.x = x;
   if(livre(p.x,z)) p.z = z;
 }
+// ---- introdução, som e salvamento ----
+let som = null, esperas = [];
+function nota(freq,dur,vol=.08,tipo='sine',fim=freq){
+  if(!som) return;
+  const o = som.createOscillator(), v = som.createGain(), a = som.currentTime;
+  o.type = tipo; o.frequency.setValueAtTime(freq,a); o.frequency.exponentialRampToValueAtTime(fim,a+dur);
+  v.gain.setValueAtTime(vol,a); v.gain.exponentialRampToValueAtTime(.001,a+dur);
+  o.connect(v).connect(som.destination); o.start(a); o.stop(a+dur);
+}
+function ligarSom(){
+  if(som) return som.resume();
+  const AC = window.AudioContext || window.webkitAudioContext; if(!AC) return;
+  som = new AC();
+  for(const [freq,vol] of [[55,.05],[82.6,.025],[220.5,.004]]){
+    const o = som.createOscillator(), v = som.createGain();
+    o.frequency.value = freq; v.gain.value = vol; o.connect(v).connect(som.destination); o.start();
+  }
+  setInterval(()=>{ if(etapa<3 && !document.hidden) nota(520,.5,.025,'triangle',390); },4000);
+}
+document.addEventListener('visibilitychange',()=>{ if(som) document.hidden ? som.suspend() : som.resume(); });
+function salvar(){ try{ localStorage.setItem('orion7',String(etapa)); }catch(e){ dizer('Aviso: não foi possível salvar o progresso.'); } }
+for(const obj of [monitor,terminal,chave]){
+  const original = obj.userData.usar;
+  obj.userData.usar = ()=>{
+    esperas.forEach(clearTimeout);
+    const antes = etapa; original(); nota(880,.15,.1);
+    if(etapa!==antes){ salvar(); if(etapa===3) nota(90,1.8,.18,'sawtooth',45); }
+  };
+}
+let guardado = 0;
+try{ guardado = Number(localStorage.getItem('orion7')) || 0; }catch(e){}
+if([1,2,3].includes(guardado)){
+  etapa = guardado;
+  if(etapa===3){ abrindo = true; chave.material.emissive.set(0x30d080); luz.material.emissive.set(0x9fe0ff); }
+  const novo = document.createElement('button'); novo.textContent = 'Apagar progresso e começar de novo';
+  novo.onclick = ()=>{ try{ localStorage.removeItem('orion7'); location.reload(); }catch(e){} };
+  $('menu').append(novo);
+}
+const escuro = new THREE.Mesh(new THREE.SphereGeometry(.5,16,12),new THREE.MeshBasicMaterial({color:0,side:THREE.BackSide,transparent:true,depthTest:false}));
+escuro.renderOrder = 1; escuro.visible = false; camera.add(escuro);
+function abertura(){
+  ligarSom(); escuro.visible = true; escuro.material.opacity = 1;
+  const inicio = performance.now();
+  (function clarear(){ escuro.material.opacity = Math.max(0,1-(performance.now()-inicio)/5000);
+    if(escuro.material.opacity>0) requestAnimationFrame(clarear); else escuro.visible = false; })();
+  if(etapa) return dizer('ORION-7: progresso carregado.', etapa===3?'Corredor liberado.':etapa===2?'Objetivo: ligar o disjuntor.':'Objetivo: consultar o terminal.');
+  dizer('ORION-7','Conexão estabelecida.'); nota(440,.6,.08,'square',880);
+  esperas = [
+    setTimeout(()=>dizer('Suporte de vida: ativo.','Tripulação: sem resposta.'),4000),
+    setTimeout(()=>dizer('Objetivo: restaurar o acesso ao corredor.','Olhe para o monitor à esquerda.'),8000)
+  ];
+}
+$('vr').addEventListener('click',abertura); $('tela').addEventListener('click',abertura);
 const raio = new THREE.Raycaster(), meio = new THREE.Vector2(), alvos = [monitor,terminal,chave];
 let olhando = null, carga = 0; const relogio = new THREE.Clock();
 render.setAnimationLoop(()=>{
