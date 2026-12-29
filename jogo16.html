@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Lost in Space VR</title>
+<meta name="claude:search" content="Jogo de exploração espacial em primeira pessoa para VR Box. Você acorda na enfermaria da estação ORION-7 e interage olhando para os objetos. Tela dividida e movimento de cabeça no celular.">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;overflow:hidden;background:#03070f;color:#eaf6ff;font-family:sans-serif}
+canvas{position:fixed;inset:0;touch-action:none}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;text-align:center;background:#03070fdd}
+[hidden]{display:none!important}
+button{font:inherit;color:#eaf6ff;background:#0b1c30;border:1px solid #4fd8e8;padding:12px 20px}
+#centro{position:fixed;left:50%;transform:translateX(-50%);top:env(safe-area-inset-top,0px);font-size:12px;padding:6px 10px}
+</style>
+</head>
+<body>
+<div id="menu">
+  <h1>Lost in Space</h1>
+  <p>Olhe para um objeto para usar. Comece pelo monitor à sua esquerda.</p>
+  <button id="vr">Entrar no VR Box</button>
+  <button id="tela">Jogar sem VR (arraste o dedo)</button>
+</div>
+<button id="centro" hidden>Centralizar</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const render = new THREE.WebGLRenderer({antialias:true});
+render.setPixelRatio(Math.min(devicePixelRatio,1.5));
+document.body.prepend(render.domElement);
+const cena = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75,1,.05,40);
+const corpo = new THREE.Group(); corpo.position.y = 1.6; corpo.add(camera); cena.add(corpo);
+const estereo = new THREE.StereoCamera(); estereo.eyeSep = .064;
+
+const cubo = new THREE.BoxGeometry(1,1,1);
+function caixa(w,h,d,x,y,z,cor,brilho){
+  const m = new THREE.Mesh(cubo,new THREE.MeshStandardMaterial({color:cor,roughness:.6,metalness:.3,emissive:brilho||0}));
+  m.scale.set(w,h,d); m.position.set(x,y,z); cena.add(m); return m;
+}
+// sala em placas, para marcar as juntas metálicas
+for(let x=-2;x<=2;x+=2) for(let z=-2;z<=2;z+=2){ caixa(1.97,.1,1.97,x,-.05,z,0x394453); caixa(1.97,.1,1.97,x,3.05,z,0x2a3340); }
+for(let i=-2;i<=2;i+=2){
+  caixa(.1,3,1.97,-3,1.5,i,0x6d7b8c); caixa(.1,3,1.97,3,1.5,i,0x6d7b8c);
+  caixa(1.97,3,.1,i,1.5,3,0x5f6d7e); if(i) caixa(1.97,3,.1,i,1.5,-3,0x5f6d7e);
+}
+caixa(2,.5,.1,0,2.75,-3,0x1c2735);
+// maca, armários, janela, planeta, tubos
+caixa(.9,.2,2,-2.2,.7,.8,0x24566b); caixa(.7,.12,.4,-2.2,.85,1.5,0xc9d4dc); caixa(.7,.6,1.6,-2.2,.3,.8,0x1c2735);
+for(let i=0;i<3;i++){ caixa(.66,2,.5,-.8+i*.72,1,2.7,0xc9d4dc); caixa(.04,.4,.04,-.6+i*.72,1.1,2.43,0x1c2735); }
+caixa(.05,1.4,2.2,2.93,1.7,-.3,0x010308);
+const planeta = new THREE.Mesh(new THREE.SphereGeometry(.45,24,16),new THREE.MeshStandardMaterial({color:0x99503c}));
+planeta.scale.x = .1; planeta.position.set(2.88,1.45,-.7); cena.add(planeta);
+for(let i=0;i<14;i++) caixa(.01,.015,.015,2.9,1.15+(i*.37)%1.1,-1.3+(i*.61)%2,0,0xffffff);
+caixa(.15,.15,6,-2.85,2.8,0,0xd9741f);
+
+const porta = caixa(1.97,2.5,.12,0,1.25,-3,0x1c2735);
+const luz = caixa(.8,.1,.06,0,2.65,-2.92,0,0xff5a1f);
+const monitor = caixa(.08,.5,.8,-2.9,1.6,-.6,0x04141c,0x0d8090);
+const terminal = caixa(.7,.45,.1,2,1.3,-2.9,0x04141c,0x14a0b0);
+const chave = caixa(.3,.5,.12,-1.6,1.3,-2.9,0,0xc06a10);
+cena.add(new THREE.HemisphereLight(0x9fc4e9,0x10141c,.6));
+const lamp = new THREE.PointLight(0xbfe8ff,.7,10); lamp.position.set(0,2.6,0); cena.add(lamp);
+
+
+// ---- materiais com relevo, sombras e animações ----
+render.outputEncoding = THREE.sRGBEncoding;
+render.shadowMap.enabled = true; render.shadowMap.type = THREE.PCFSoftShadowMap;
+function tela2d(w,h,f){ const c=document.createElement('canvas'); c.width=w; c.height=h; const x=c.getContext('2d'); f(x); const t=new THREE.CanvasTexture(c); t.encoding=THREE.sRGBEncoding; return [t,x]; }
+const [metal] = tela2d(512,512,x=>{
+  x.fillStyle='#b8c0c8'; x.fillRect(0,0,512,512);
+  for(let i=0;i<5000;i++){ x.fillStyle=`rgba(${Math.random()<.5?'0,0,0':'255,255,255'},${Math.random()*.09})`; x.fillRect(Math.random()*512,Math.random()*512,Math.random()*30,1); }
+  x.strokeStyle='#39424d'; x.lineWidth=8; x.strokeRect(14,14,484,484); x.lineWidth=4; x.strokeRect(70,330,372,120);
+  for(let i=0;i<9;i++){ x.fillStyle='#4a535e'; x.fillRect(100+i*36,355,18,70); }
+  x.fillStyle='#59636f'; for(const a of [40,472]) for(const b of [40,256,472]){ x.beginPath(); x.arc(a,b,7,0,7); x.fill(); }
+});
+cena.traverse(o=>{ if(!o.isMesh) return; o.receiveShadow = true;
+  if([0x394453,0x2a3340,0x6d7b8c,0x5f6d7e,0x1c2735,0xc9d4dc].includes(o.material.color.getHex())){ o.material.map=o.material.bumpMap=metal; o.material.bumpScale=.015; o.material.metalness=.45; o.material.roughness=.5; }
+  if(o.position.y<1.2 || o.position.y===2) o.castShadow = o.position.y>.1;
+});
+const foco = new THREE.SpotLight(0xdbefff,.8,9,1.1,.6); foco.position.set(-.5,2.95,.5); foco.target.position.set(-1.5,0,.3);
+foco.castShadow = true; foco.shadow.mapSize.set(512,512); foco.shadow.bias=-.002; cena.add(foco,foco.target);
+const alerta = new THREE.PointLight(0xff5a1f,1,6,2); alerta.position.set(0,2.5,-2.4); cena.add(alerta);
+cena.fog = new THREE.FogExp2(0x050b16,.06);
+function cil(r,h,x,y,z,cor){ const m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,20),new THREE.MeshStandardMaterial({color:cor,metalness:.7,roughness:.3})); m.position.set(x,y,z); m.castShadow=true; cena.add(m); return m; }
+// tubos, cabos, suporte de soro e travesseiro
+for(const [r,x,y] of [[.09,2.82,2.82],[.05,2.7,2.93],[.04,-2.65,2.92]]) cil(r,6,x,y,0,0x77838f).rotation.x=Math.PI/2;
+for(const z of [-2,0,2]) cil(.13,.12,2.82,2.82,z,0xd9741f).rotation.x=Math.PI/2;
+cil(.02,1.8,-2.6,.9,-.35,0xc9d4dc); cil(.09,.25,-2.6,1.7,-.35,0x4fd8e8);
+cil(.13,.7,-2.2,.9,1.55,0xe8eef2).rotation.z=Math.PI/2;
+const cabo=new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([[-2.9,1.35,-.6],[-2.75,.6,-.35],[-2.5,.85,.1],[-2.2,.82,.4]].map(a=>new THREE.Vector3(...a))),30,.012,6),new THREE.MeshStandardMaterial({color:0x111111})); cena.add(cabo);
+// ventilador
+const vent=new THREE.Group(); vent.position.set(1.6,2.45,2.92); cena.add(vent);
+for(let i=0;i<5;i++){ const p=new THREE.Mesh(new THREE.BoxGeometry(.09,.34,.02),new THREE.MeshStandardMaterial({color:0x55616e,metalness:.8})); p.position.set(Math.sin(i*1.2566)*.18,Math.cos(i*1.2566)*.18,0); p.rotation.z=-i*1.2566; vent.add(p); }
+const aro=new THREE.Mesh(new THREE.TorusGeometry(.4,.04,8,32),vent.children[0].material); aro.position.copy(vent.position); cena.add(aro);
+// monitor com batimentos
+const [ecg,ex] = tela2d(256,160,()=>{});
+const visor=new THREE.Mesh(new THREE.PlaneGeometry(.74,.44),new THREE.MeshBasicMaterial({map:ecg})); visor.rotation.y=Math.PI/2; visor.position.set(-2.855,1.6,-.6); cena.add(visor);
+// holograma e poeira
+const holo=new THREE.Mesh(new THREE.IcosahedronGeometry(.18,1),new THREE.MeshBasicMaterial({color:0x4fd8e8,wireframe:true,transparent:true,opacity:.6})); holo.position.set(2,1.95,-2.7); cena.add(holo);
+const pos=new Float32Array(600); for(let i=0;i<600;i++) pos[i]=i%3===1?Math.random()*3:Math.random()*5.6-2.8;
+const pg=new THREE.BufferGeometry(); pg.setAttribute('position',new THREE.BufferAttribute(pos,3));
+const poeira=new THREE.Points(pg,new THREE.PointsMaterial({color:0x9fc4e9,size:.012,transparent:true,opacity:.5})); cena.add(poeira);
+// porta dupla e corredor
+cena.remove(porta);
+const folhas=[-.5,.5].map(x=>{ const f=caixa(.99,2.5,.12,x,1.25,-3,0x8b98a6); f.material.map=f.material.bumpMap=metal; const faixa=new THREE.Mesh(cubo,new THREE.MeshStandardMaterial({color:0xd9741f})); faixa.scale.set(.6,.05,1.2); f.add(faixa); return f; });
+caixa(2,.1,3,0,-.05,-4.5,0x394453); caixa(.1,2.6,3,-1.1,1.3,-4.5,0x2a3340); caixa(.1,2.6,3,1.1,1.3,-4.5,0x2a3340); caixa(2.2,2.6,.1,0,1.3,-6,0x0a111c); caixa(.5,.05,.05,0,2.2,-5.9,0,0xff2a10);
+let t=0, quadros=0;
+function animar(dt){
+  t+=dt; vent.rotation.z-=dt*5; holo.rotation.y+=dt*.8; planeta.rotation.x+=dt*.05;
+  poeira.position.y=Math.sin(t*.3)*.08; poeira.rotation.y+=dt*.008;
+  alerta.intensity = etapa<3 ? .3+.9*(.5+.5*Math.sin(t*3.5)) : 0;
+  lamp.intensity = etapa<3 && Math.sin(t*13)*Math.sin(t*1.7)>.85 ? .15 : .5;
+  if(abrindo) folhas.forEach((f,i)=>{ const fim=i?1.45:-1.45; f.position.x+=(fim-f.position.x)*Math.min(1,dt*1.5); });
+  if(++quadros%4) return;
+  ex.fillStyle='#04141c'; ex.fillRect(0,0,256,160); ex.strokeStyle='#4fe8a0'; ex.lineWidth=3; ex.beginPath();
+  for(let x=0;x<256;x+=4){ const f=(x+quadros*2)%96, y=95-(f===40?55:f===48?-18:0); x?ex.lineTo(x,y):ex.moveTo(x,y); }
+  ex.stroke(); ex.fillStyle='#ff9a3c'; ex.font='22px sans-serif'; ex.fillText('SINAIS VITAIS  72',10,30); ecg.needsUpdate=true;
+}
+
+// painel de texto e mira, presos à cabeça
+const quadro = document.createElement('canvas'); quadro.width = 768; quadro.height = 192;
+const g = quadro.getContext('2d'), tex = new THREE.CanvasTexture(quadro);
+const painel = new THREE.Mesh(new THREE.PlaneGeometry(.8,.2),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthTest:false}));
+painel.position.set(0,-.3,-1); painel.renderOrder = 2; camera.add(painel);
+const mira = new THREE.Mesh(new THREE.SphereGeometry(.006,10,8),new THREE.MeshBasicMaterial({color:0x4fd8e8,depthTest:false}));
+mira.position.z = -1; mira.renderOrder = 3; camera.add(mira);
+function dizer(a,b='',c=''){
+  g.clearRect(0,0,768,192); g.fillStyle='rgba(6,17,31,.88)'; g.fillRect(0,0,768,192);
+  g.fillStyle='#ff9a3c'; g.fillRect(0,0,8,192); g.fillStyle='#eaf6ff'; g.font='32px sans-serif';
+  [a,b,c].forEach((t,i)=>g.fillText(t,30,55+i*55,720)); tex.needsUpdate = true;
+}
+dizer('ORION-7, ano 2189. Você acorda sozinho.','Olhe para o monitor à esquerda.');
+
+let etapa = 0, abrindo = false;
+monitor.userData = {nome:'Monitor médico',usar(){ etapa = Math.max(etapa,1); dizer('Criostase encerrada.','43 dias sem registro da tripulação.','Procure o terminal, à frente e à direita.'); }};
+terminal.userData = {nome:'Terminal',usar(){
+  if(!etapa) return dizer('Identifique-se no monitor médico primeiro.');
+  etapa = Math.max(etapa,2); dizer('Dra. Lima: “O sinal do planeta respondeu.','Não abram a comu...”','Reative a energia no disjuntor laranja.');
+}};
+chave.userData = {nome:'Disjuntor',usar(){
+  if(etapa<2) return dizer('Sem autorização. Consulte o terminal.');
+  abrindo = true; etapa = 3; chave.material.emissive.set(0x30d080); luz.material.emissive.set(0x9fe0ff);
+  dizer('Energia restaurada. A porta se abriu.','Alguém bate no fim do corredor...','Fim da parte 1.');
+}};
+
+let giroLateral = 0, temGiro = false, sinal = 1, extra = 0, vr = false, sensor = null, ajuste = 0, arrasto = {x:0,y:0}, ant = null;
+const eu = new THREE.Euler(), giro = new THREE.Quaternion(), eixoZ = new THREE.Vector3(0,0,1),
+      deitado = new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2), alvoQ = new THREE.Quaternion();
+const aviso = document.createElement('div');
+aviso.style.cssText = 'position:fixed;left:4px;bottom:env(safe-area-inset-bottom,0px);z-index:9;font-size:9px;padding:1px 4px;background:#0006;color:#ff9a3c;opacity:.6;pointer-events:none';
+aviso.textContent = 'Giroscópio: SEM SINAL';
+document.body.append(aviso);
+addEventListener('deviceorientation',e=>{
+  if(e.alpha===null && e.beta===null) aviso.textContent = 'Giroscópio: o navegador não entregou dados';
+  else if(e.alpha===null) aviso.textContent = 'Giroscópio: incompleto (este celular pode não ter)';
+  else { aviso.textContent = 'Giroscópio: FUNCIONANDO ' + Math.round(e.alpha) + ' / ' + Math.round(e.beta); aviso.style.color = '#4fe8a0'; }
+  if([e.alpha,e.beta,e.gamma].some(v=>!Number.isFinite(v))) return;
+  const r = THREE.MathUtils.degToRad, tela = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  const primeiro = !sensor; sensor = sensor || new THREE.Quaternion();
+  sensor.setFromEuler(eu.set(r(e.beta),r(e.alpha),-r(e.gamma),'YXZ')).multiply(deitado).multiply(giro.setFromAxisAngle(eixoZ,-r(tela)));
+  if(primeiro) setTimeout(centralizar,800);
+});
+function centralizar(){ if(sensor) ajuste = -eu.setFromQuaternion(sensor,'YXZ').y; arrasto.x = 0; giroLateral = 0; }
+$('centro').onclick = centralizar;
+const tela = render.domElement;
+tela.onpointerdown = e => ant = e;
+tela.onpointerup = tela.onpointercancel = () => ant = null;
+tela.onpointermove = e => { if(!ant||vr) return; arrasto.x -= (e.clientX-ant.clientX)*.005;
+  arrasto.y = Math.max(-1.4,Math.min(1.4,arrasto.y-(e.clientY-ant.clientY)*.005)); ant = e; };
+
+async function iniciar(modoVR){
+  vr = modoVR; $('menu').hidden = true; $('centro').hidden = false;
+  if(vr){
+    try{ await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); }catch(e){}
+    setTimeout(()=>{ centralizar(); if(sensor) dizer('Giroscópio ligado. Mexa a cabeça.','Olhe para o monitor à esquerda.'); else dizer('O sensor de movimento não respondeu.','Esta página pode estar bloqueando o sensor.','Use o index.html no GitHub Pages.'); },3000);
+  }
+  ajustar();
+}
+$('vr').onclick = ()=>iniciar(true); $('tela').onclick = ()=>iniciar(false);
+function ajustar(){ render.setSize(innerWidth,innerHeight); camera.aspect = (vr?innerWidth/2:innerWidth)/innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize',ajustar); ajustar();
+
+// andar: controle (gamepad) ou controle em modo teclado
+const teclas = {};
+addEventListener('keydown',e=>{ teclas[e.code]=true; if(e.code.startsWith('Arrow')) e.preventDefault(); });
+addEventListener('keyup',e=>teclas[e.code]=false);
+addEventListener('blur',()=>{ for(const k in teclas) teclas[k]=false; });
+const frente = new THREE.Vector3();
+function livre(x,z){
+  if(x<-1.6 && z>-.5 && z<2.1) return false;
+  if(x>-1.4 && x<1.2 && z>2.1) return false;
+  if(Math.abs(x)<2.6 && z<2.6 && z>-2.6) return true;
+  return abrindo && Math.abs(x)<.75 && z<=-2.6 && z>-5.6;
+}
+function andar(dt){
+  if(!$('menu').hidden) return;
+  let lado = (teclas.ArrowRight||teclas.KeyD?1:0)-(teclas.ArrowLeft||teclas.KeyA?1:0);
+  let vai = (teclas.ArrowUp||teclas.KeyW?1:0)-(teclas.ArrowDown||teclas.KeyS?1:0);
+  let controles = [];
+  try{ controles = Array.from(navigator.getGamepads()); }catch(e){}
+  for(const c of controles){ if(!c) continue;
+    const zona = v => Math.abs(v||0)>.25 ? v : 0, b = i => c.buttons[i] && c.buttons[i].pressed ? 1 : 0;
+    lado += zona(c.axes[0]) + b(15) - b(14); vai += b(12) - b(13) - zona(c.axes[1]);
+  }
+  const forca = Math.hypot(lado,vai); if(!forca) return;
+  camera.getWorldDirection(frente); frente.y = 0; frente.normalize();
+  const passo = 1.6*dt/Math.max(1,forca), p = corpo.position;
+  const x = p.x+(frente.x*vai-frente.z*lado)*passo, z = p.z+(frente.z*vai+frente.x*lado)*passo;
+  if(livre(x,p.z)) p.x = x;
+  if(livre(p.x,z)) p.z = z;
+}
+// ---- introdução, som e salvamento ----
+let som = null, esperas = [];
+function nota(freq,dur,vol=.08,tipo='sine',fim=freq){
+  if(!som) return;
+  const o = som.createOscillator(), v = som.createGain(), a = som.currentTime;
+  o.type = tipo; o.frequency.setValueAtTime(freq,a); o.frequency.exponentialRampToValueAtTime(fim,a+dur);
+  v.gain.setValueAtTime(vol,a); v.gain.exponentialRampToValueAtTime(.001,a+dur);
+  o.connect(v).connect(som.destination); o.start(a); o.stop(a+dur);
+}
+function ligarSom(){
+  if(som) return som.resume();
+  const AC = window.AudioContext || window.webkitAudioContext; if(!AC) return;
+  som = new AC();
+  for(const [freq,vol] of [[55,.05],[82.6,.025],[220.5,.004]]){
+    const o = som.createOscillator(), v = som.createGain();
+    o.frequency.value = freq; v.gain.value = vol; o.connect(v).connect(som.destination); o.start();
+  }
+  setInterval(()=>{ if(etapa<3 && !document.hidden) nota(520,.5,.025,'triangle',390); },4000);
+}
+document.addEventListener('visibilitychange',()=>{ if(som) document.hidden ? som.suspend() : som.resume(); });
+function salvar(){ try{ localStorage.setItem('orion7',String(etapa)); }catch(e){ dizer('Aviso: não foi possível salvar o progresso.'); } }
+for(const obj of [monitor,terminal,chave]){
+  const original = obj.userData.usar;
+  obj.userData.usar = ()=>{
+    esperas.forEach(clearTimeout);
+    const antes = etapa; original(); nota(880,.15,.1);
+    if(etapa!==antes){ salvar(); if(etapa===3) nota(90,1.8,.18,'sawtooth',45); }
+  };
+}
+let guardado = 0;
+try{ guardado = Number(localStorage.getItem('orion7')) || 0; }catch(e){}
+if([1,2,3].includes(guardado)){
+  etapa = guardado;
+  if(etapa===3){ abrindo = true; chave.material.emissive.set(0x30d080); luz.material.emissive.set(0x9fe0ff); }
+  const novo = document.createElement('button'); novo.textContent = 'Apagar progresso e começar de novo';
+  novo.onclick = ()=>{ try{ localStorage.removeItem('orion7'); location.reload(); }catch(e){} };
+  $('menu').append(novo);
+}
+const escuro = new THREE.Mesh(new THREE.SphereGeometry(.5,16,12),new THREE.MeshBasicMaterial({color:0,side:THREE.BackSide,transparent:true,depthTest:false}));
+escuro.renderOrder = 1; escuro.visible = false; camera.add(escuro);
+function abertura(){
+  ligarSom(); escuro.visible = true; escuro.material.opacity = 1;
+  const inicio = performance.now();
+  (function clarear(){ escuro.material.opacity = Math.max(0,1-(performance.now()-inicio)/5000);
+    if(escuro.material.opacity>0) requestAnimationFrame(clarear); else escuro.visible = false; })();
+  if(etapa) return dizer('ORION-7: progresso carregado.', etapa===3?'Corredor liberado.':etapa===2?'Objetivo: ligar o disjuntor.':'Objetivo: consultar o terminal.');
+  dizer('ORION-7','Conexão estabelecida.'); nota(440,.6,.08,'square',880);
+  esperas = [
+    setTimeout(()=>dizer('Suporte de vida: ativo.','Tripulação: sem resposta.'),4000),
+    setTimeout(()=>dizer('Objetivo: restaurar o acesso ao corredor.','Olhe para o monitor à esquerda.'),8000)
+  ];
+}
+$('vr').addEventListener('click',abertura); $('tela').addEventListener('click',abertura);
+// ---- óculos: VR Box e VR Shinecon (valores iniciais aproximados, ajustáveis) ----
+const oculos = { box:{fov:75,sep:0,olhos:64}, shinecon:{fov:88,sep:8,olhos:63} };
+let lente = {modelo:'box',...oculos.box};
+try{ const s = JSON.parse(localStorage.getItem('orion7-lente')); if(s && oculos[s.modelo] && [s.fov,s.sep,s.olhos].every(Number.isFinite)) lente = s; }catch(e){}
+let sepImg = 0;
+const caixaLente = document.createElement('div');
+caixaLente.style.cssText = 'display:flex;flex-direction:column;gap:6px;width:min(300px,90%)';
+caixaLente.innerHTML = '<label>Óculos <select id="modelo" style="font:inherit;padding:6px"><option value="box">VR Box</option><option value="shinecon">VR Shinecon</option></select></label>'+
+  [['fov','Zoom (campo de visão)',60,105],['sep','Separação das imagens',-60,60],['olhos','Distância entre olhos',54,74]].map(([id,nome,a,b])=>'<label>'+nome+'<input id="l_'+id+'" type="range" min="'+a+'" max="'+b+'" style="width:100%"></label>').join('');
+$('menu').append(caixaLente);
+$('menu').style.overflow = 'auto'; $('menu').style.justifyContent = 'safe center';
+function aplicarLente(){
+  camera.fov = lente.fov; camera.updateProjectionMatrix(); sepImg = lente.sep; estereo.eyeSep = lente.olhos/1000;
+  $('modelo').value = lente.modelo; $('vr').textContent = lente.modelo==='shinecon' ? 'Entrar no VR Shinecon' : 'Entrar no VR Box'; for(const id of ['fov','sep','olhos']) $('l_'+id).value = lente[id];
+  try{ localStorage.setItem('orion7-lente',JSON.stringify(lente)); }catch(e){}
+}
+$('modelo').onchange = e => { lente = {modelo:e.target.value,...oculos[e.target.value]}; aplicarLente(); };
+for(const id of ['fov','sep','olhos']) $('l_'+id).oninput = e => { lente[id] = Number(e.target.value); aplicarLente(); };
+aplicarLente();
+// ---- contorno das lentes dentro do jogo ----
+const mascara = document.createElementNS('http://www.w3.org/2000/svg','svg');
+mascara.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:1;display:none';
+document.body.append(mascara); $('centro').style.zIndex = 2;
+function desenharLentes(){
+  mascara.style.display = vr ? 'block' : 'none'; if(!vr) return;
+  const w = innerWidth, h = innerHeight, m = w/2;
+  let d = 'M0 0H'+w+'V'+h+'H0Z';
+  for(const lado of [0,1]){
+    const cx = m*lado + m/2 + (lado?lente.sep:-lente.sep), cy = h/2;
+    if(lente.modelo==='box'){
+      const a = m*.47, b = h*.45, r = Math.min(a,b)*.55;
+      d += 'M'+(cx-a+r)+' '+(cy-b)+'H'+(cx+a-r)+'Q'+(cx+a)+' '+(cy-b)+' '+(cx+a)+' '+(cy-b+r)+'V'+(cy+b-r)+'Q'+(cx+a)+' '+(cy+b)+' '+(cx+a-r)+' '+(cy+b)+'H'+(cx-a+r)+'Q'+(cx-a)+' '+(cy+b)+' '+(cx-a)+' '+(cy+b-r)+'V'+(cy-b+r)+'Q'+(cx-a)+' '+(cy-b)+' '+(cx-a+r)+' '+(cy-b)+'Z';
+    } else {
+      const r = Math.min(m*.48,h*.47);
+      d += 'M'+(cx-r)+' '+cy+'a'+r+' '+r+' 0 1 0 '+(2*r)+' 0a'+r+' '+r+' 0 1 0 '+(-2*r)+' 0Z';
+    }
+  }
+  mascara.innerHTML = '<path fill="#000" fill-rule="evenodd" d="'+d+'"/><path stroke="#000" stroke-width="6" d="M'+m+' 0V'+h+'"/>';
+}
+$('vr').addEventListener('click',desenharLentes); $('tela').addEventListener('click',desenharLentes);
+addEventListener('resize',desenharLentes);
+const versao = document.createElement('small'); versao.textContent = 'Versão 16: mãos na câmera traseira'; $('menu').prepend(versao);
+// ---- mãos pela câmera traseira (MediaPipe) ----
+caixa(.45,.05,.3,1,.95,-2.75,0x55616e);
+const fusivel = new THREE.Mesh(new THREE.CylinderGeometry(.05,.05,.2,16),new THREE.MeshStandardMaterial({color:0x30d080,emissive:0x0a5030,metalness:.5}));
+const lugar = new THREE.Vector3(1,1.08,-2.75); fusivel.position.copy(lugar); fusivel.rotation.z = Math.PI/2; cena.add(fusivel);
+let temFusivel = false;
+function guardarFusivel(){ temFusivel = true; fusivel.position.y = -10; nota(660,.3,.1,'sine',990); dizer('Fusível coletado.','Agora use o disjuntor laranja.'); }
+fusivel.userData = {nome:'Fusível',usar(){ if(maos.some(m=>m.segura)) return; esperas.forEach(clearTimeout); guardarFusivel(); }};
+if(etapa===3) fusivel.position.y = -10;
+const ligarDisjuntor = chave.userData.usar;
+chave.userData.usar = ()=>{ if(etapa===2 && !temFusivel) return dizer('Falta um fusível no disjuntor.','Pegue o cilindro verde perto do terminal.'); ligarDisjuntor(); };
+
+const pele = new THREE.MeshStandardMaterial({color:0xf2f1ec,roughness:.75,metalness:0,emissive:0x2c2c2a,flatShading:true,side:THREE.DoubleSide});
+const ligacoes = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17],[0,9],[0,13],[1,5]];
+const bola = new THREE.IcosahedronGeometry(1,0), tubo = new THREE.CylinderGeometry(.88,1,1,6), cima = new THREE.Vector3(0,1,0), v1 = new THREE.Vector3();
+const maos = [0,1].map(()=>{
+  const grupo = new THREE.Group(); grupo.visible = false; camera.add(grupo);
+  const juntas = Array.from({length:21},(_,i)=>{ const m = new THREE.Mesh(bola,pele); m.scale.setScalar(i%4===0&&i?.012:i<5?.017:.0145); grupo.add(m); return m; });
+  const barras = ligacoes.map(()=>{ const m = new THREE.Mesh(tubo,pele); grupo.add(m); return m; });
+  const palma = new THREE.Mesh(new THREE.BufferGeometry(),pele); palma.frustumCulled = false; grupo.add(palma);
+  const punho = new THREE.Mesh(new THREE.CylinderGeometry(1,1.15,1,7),pele); grupo.add(punho);
+  return {alvo:[],faltas:0,palma,punho,grupo,juntas,barras,pinca:false,desde:0,segura:false,vista:false};
+});
+function moldarPalma(m){
+  const P = i => m.juntas[i].position, borda = [0,1,2,5,9,13,17];
+  const n = P(5).clone().sub(P(0)).cross(P(17).clone().sub(P(0))).normalize().multiplyScalar(.014);
+  const meio = borda.reduce((s,i)=>s.add(P(i)),new THREE.Vector3()).divideScalar(borda.length), pts = [];
+  borda.forEach((i,k)=>{ const j = borda[(k+1)%borda.length];
+    const a = P(i).clone().add(n), b = P(j).clone().add(n), c = P(i).clone().sub(n), d = P(j).clone().sub(n);
+    pts.push(meio.clone().add(n),a,b, meio.clone().sub(n),d,c, a,c,b, b,c,d); });
+  const g3 = m.palma.geometry, atual = g3.getAttribute('position');
+  if(atual){ pts.forEach((v,i)=>atual.setXYZ(i,v.x,v.y,v.z)); atual.needsUpdate = true; } else g3.setFromPoints(pts); m.palma.geometry.computeVertexNormals();
+  const dir = P(9).clone().sub(P(0)).normalize();
+  m.punho.position.copy(P(0)).addScaledVector(dir,-.03); m.punho.quaternion.setFromUnitVectors(cima,dir); m.punho.scale.set(.032,.075,.032);
+}
+function desenharMao(m){
+    ligacoes.forEach(([a,b],i)=>{ const barra = m.barras[i], A = m.juntas[a].position, B = m.juntas[b].position;
+      v1.copy(B).sub(A); const tam = v1.length(), grossura = (b===a+1 && a>0) ? (a<4 ? .016 : .0135) : .013;
+      barra.scale.set(grossura,tam,grossura); barra.position.copy(A).add(B).multiplyScalar(.5); barra.quaternion.setFromUnitVectors(cima,v1.normalize()); });
+        moldarPalma(m);
+}
+function soltar(m,colocar){
+  if(!m.segura) return; m.segura = false;
+  if(colocar && raio.intersectObject(chave).length && etapa===2){ guardarFusivel(); chave.userData.usar(); }
+  else fusivel.position.copy(lugar);
+}
+function apontar(ponto){
+  const olho = camera.getWorldPosition(new THREE.Vector3());
+  raio.set(olho, ponto.clone().sub(olho).normalize());
+}
+const video = document.createElement('video'); video.muted = true; video.playsInline = true;
+let modeloMao = null, fluxo = null, ultimaVez = 0;
+const botaoMaos = document.createElement('button'); botaoMaos.textContent = 'Ligar mãos (câmera)'; $('menu').append(botaoMaos);
+let erroMao = '';
+video.style.cssText = 'position:fixed;right:4px;top:4px;width:28vw;max-width:180px;z-index:8;border:1px solid #4fd8e8;pointer-events:none;display:none'; document.body.append(video);
+const avisoMao = document.createElement('div'); avisoMao.style.cssText = 'position:fixed;right:4px;bottom:env(safe-area-inset-bottom,0px);z-index:9;font-size:11px;padding:2px 6px;background:#000b;color:#fff;max-width:60vw;pointer-events:none'; document.body.append(avisoMao);
+setInterval(()=>{
+  const n = maos.filter(m=>m.grupo.visible).length;
+  video.style.display = fluxo && !$('menu').hidden ? 'block' : 'none';
+  avisoMao.style.display = $('menu').hidden ? 'none' : 'block';
+  avisoMao.textContent = erroMao ? 'Mãos, ERRO: '+erroMao : !fluxo ? 'Mãos: câmera desligada' : !modeloMao ? 'Mãos: baixando, espere...' : !video.videoWidth ? 'Mãos: câmera sem imagem' : 'Mãos: câmera ligada, '+n+' detectada(s)';
+},500);
+function desligarMaos(){
+  if(fluxo) fluxo.getTracks().forEach(f=>f.stop()); fluxo = null;
+  maos.forEach(m=>{ soltar(m,false); m.grupo.visible = false; m.vista = false; m.pinca = false; });
+  botaoMaos.textContent = 'Ligar mãos (câmera)'; botaoMaos.disabled = false;
+}
+botaoMaos.onclick = async()=>{
+  if(fluxo) return desligarMaos();
+  botaoMaos.disabled = true; erroMao = ''; botaoMaos.textContent = 'Carregando as mãos...';
+  try{
+    fluxo = await navigator.mediaDevices.getUserMedia({video:opcoesCamera()});
+    video.srcObject = fluxo; await video.play();
+    if(!modeloMao){
+      const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+      try{ modeloMao = await criarTrabalhador(base); }catch(falhou){
+      const mp = await import(base+'/vision_bundle.mjs');
+      const wasm = await mp.FilesetResolver.forVisionTasks(base+'/wasm');
+      const criar = delegate => mp.HandLandmarker.createFromOptions(wasm,{ baseOptions:{delegate, modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'}, runningMode:'VIDEO', numHands:2});
+      try{ modeloMao = await criar('GPU'); }catch(e){ modeloMao = await criar('CPU'); }
+      }
+    }
+    botaoMaos.textContent = 'Mãos LIGADAS (tocar desliga)'; botaoMaos.disabled = false;
+  }catch(e){ desligarMaos(); erroMao = String(e.name+' '+e.message).slice(0,90); botaoMaos.textContent = 'Mãos falharam: '+(e.name||e.message); }
+};
+document.addEventListener('visibilitychange',()=>{ if(document.hidden && fluxo) desligarMaos(); });
+function atualizarMaos(){
+  const agora = performance.now();
+  // aproxima do alvo: parado filtra o tremor, rápido acompanha
+  maos.forEach(m=>{ if(!m.grupo.visible) return;
+    m.juntas.forEach((j,i)=>{ const d = j.position.distanceTo(m.alvo[i]); j.position.lerp(m.alvo[i], THREE.MathUtils.clamp(d*14,.1,.65)); });
+    desenharMao(m); });
+  if(!fluxo || !modeloMao || video.readyState<2 || agora-ultimaVez<60) return;
+  ultimaVez = agora;
+  let r; try{ r = modeloMao.detectForVideo(video,agora); }catch(e){ erroMao = String(e.message||e).slice(0,90); return desligarMaos(); }
+  if(!r) return;
+  const prop = video.videoHeight/video.videoWidth, foco = .78;
+  const unica = r.landmarks.length===1, vaga = maos[1].vista && !maos[0].vista ? 1 : 0;
+  maos.forEach((m,n)=>{
+    const k = unica ? (n===vaga ? 0 : 1) : n, p = r.landmarks[k], w = r.worldLandmarks[k];
+    if(!p){ if(++m.faltas<4) return; soltar(m,false); m.grupo.visible = false; m.vista = false; m.pinca = false; return; }
+    m.faltas = 0;
+    const naTela = Math.hypot(p[9].x-p[0].x,(p[9].y-p[0].y)*prop), real = Math.hypot(w[9].x-w[0].x,w[9].y-w[0].y);
+    const z = THREE.MathUtils.clamp(foco*real/Math.max(naTela,.001),.25,.75);
+    const px = (p[0].x-.5)/foco*z, py = -(p[0].y-.5)*prop/foco*z;
+    m.juntas.forEach((j,i)=>{ v1.set(px+w[i].x-w[0].x, py-(w[i].y-w[0].y), -z-(w[i].z-w[0].z)); m.alvo[i] = v1.clone(); if(!m.vista) j.position.copy(v1); });
+    if(!m.vista) desenharMao(m); m.grupo.visible = true; m.vista = true;
+    const d = (a,b)=>Math.hypot(w[a].x-w[b].x,w[a].y-w[b].y,w[a].z-w[b].z), abertura = d(4,8)/d(0,9);
+    const quer = m.pinca ? abertura<.55 : abertura<.3;
+    if(quer===m.pinca) m.desde = agora;
+    const mudou = quer!==m.pinca && agora-m.desde>140;
+    if(mudou){ m.pinca = quer; m.desde = agora; }
+    camera.updateMatrixWorld();
+    const ponto = camera.localToWorld(m.juntas[4].position.clone().add(m.juntas[8].position).multiplyScalar(.5));
+    apontar(ponto);
+    if(mudou && m.pinca && $('menu').hidden){
+      const alvo = raio.intersectObjects([fusivel,monitor,terminal,chave])[0];
+      if(alvo && alvo.object===fusivel && !maos.some(o=>o.segura)){ m.segura = true; esperas.forEach(clearTimeout); dizer('Segurando o fusível.','Solte a pinça mirando o disjuntor.'); }
+      else if(alvo && alvo.object!==fusivel) alvo.object.userData.usar();
+    }
+    if(m.segura){ fusivel.position.copy(ponto); if(mudou && !m.pinca) soltar(m,true); }
+  });
+}
+// ---- giro para os lados pelo giroscópio ----
+try{ sinal = Number(localStorage.getItem('orion7-sinal'))===-1 ? -1 : 1; }catch(e){}
+addEventListener('devicemotion',e=>{
+  const r = e.rotationRate, a = e.accelerationIncludingGravity;
+  if(!r || !a || ![r.alpha,r.beta,r.gamma,a.x,a.y,a.z].every(Number.isFinite)) return;
+  const g3 = Math.hypot(a.x,a.y,a.z); if(g3<1) return;
+  grav = {x:a.x,y:a.y,z:a.z}; if(usaGyro) return;
+  const v = (r.alpha*a.x + r.beta*a.y + r.gamma*a.z)/g3;
+  temGiro = true;
+  if(Math.abs(v)>.8) giroLateral += sinal*THREE.MathUtils.degToRad(v)*Math.min((e.interval>1?e.interval/1000:e.interval)||.016,.05);
+});
+// leitura direta do giroscópio (eixos x, y, z sem ambiguidade)
+let usaGyro = false, grav = {x:9.8,y:0,z:0};
+try{
+  const gy = new Gyroscope({frequency:60}); let antes = null;
+  gy.addEventListener('reading',()=>{
+    const passo = antes===null ? 0 : Math.min((gy.timestamp-antes)/1000,.05); antes = gy.timestamp;
+    const g3 = Math.hypot(grav.x,grav.y,grav.z); if(g3<1) return;
+    const v = (gy.x*grav.x + gy.y*grav.y + gy.z*grav.z)/g3; // radianos por segundo
+    usaGyro = temGiro = true;
+    if(Math.abs(v)>.015) giroLateral += sinal*v*passo;
+  });
+  gy.addEventListener('error',()=>{ usaGyro = false; });
+  gy.start();
+}catch(e){}
+const euCab = new THREE.Euler();
+function orientar(dt){
+  euCab.setFromQuaternion(sensor,'YXZ');
+  if(temGiro) euCab.y = giroLateral; else euCab.y += ajuste;
+  camera.quaternion.slerp(alvoQ.setFromEuler(euCab),1-Math.exp(-18*dt));
+  corpo.rotation.y = arrasto.x;
+}
+const inverter = document.createElement('button'); inverter.textContent = 'Inverter lados'; $('menu').append(inverter);
+inverter.onclick = ()=>{ sinal = -sinal; inverter.textContent = 'Lados invertidos: '+(sinal<0?'sim':'não'); try{ localStorage.setItem('orion7-sinal',sinal); }catch(e){} };
+// ---- mãos em segundo plano, para não travar o jogo ----
+function criarTrabalhador(base){
+  const codigo = `let m; onmessage = async e => { const d = e.data;
+    try{
+      if(d.base){ const v = await import(d.base+'/vision_bundle.mjs'); const w = await v.FilesetResolver.forVisionTasks(d.base+'/wasm');
+        const criar = delegate => v.HandLandmarker.createFromOptions(w,{baseOptions:{delegate,modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},runningMode:'VIDEO',numHands:2});
+        try{ m = await criar('GPU'); }catch(x){ m = await criar('CPU'); }
+        postMessage({pronto:true}); return; }
+      const r = m.detectForVideo(d.bmp,d.t); d.bmp.close(); postMessage({r:{landmarks:r.landmarks,worldLandmarks:r.worldLandmarks}});
+    }catch(x){ postMessage({erro:String(x.message||x)}); } };`;
+  const w = new Worker(URL.createObjectURL(new Blob([codigo],{type:'text/javascript'})));
+  return new Promise((ok,falha)=>{
+    let ocupado = false, novo = null, erro = null, ultima = performance.now();
+    const limite = setTimeout(()=>{ w.terminate(); falha(new Error('demorou')); },45000);
+    w.onerror = ()=>{ clearTimeout(limite); w.terminate(); falha(new Error('segundo plano falhou')); };
+    w.onmessage = ({data})=>{
+      if(data.pronto){ clearTimeout(limite); ok({ detectForVideo(video,t){
+        if(erro) throw new Error(erro);
+        if(!ocupado){ ocupado = true; createImageBitmap(video).then(bmp=>w.postMessage({bmp,t},[bmp])).catch(()=>ocupado=false); }
+        let r = novo; novo = null;
+        if(!r && t-ultima>700) r = {landmarks:[],worldLandmarks:[]};
+        return r; } }); }
+      else if(data.r){ novo = data.r; ocupado = false; ultima = performance.now(); }
+      else { erro = data.erro; clearTimeout(limite); falha(new Error(erro)); }
+    };
+    w.postMessage({base});
+  });
+}
+// ---- só a câmera traseira (nunca a frontal) ----
+function opcoesCamera(){
+  return {width:{ideal:320},height:{ideal:240},facingMode:{exact:'environment'}};
+}
+// com a câmera ligada, desenha mais leve
+let leve = false;
+setInterval(()=>{ if(!!fluxo===leve) return; leve = !!fluxo;
+  render.setPixelRatio(leve ? 1 : Math.min(devicePixelRatio,1.5)); render.shadowMap.autoUpdate = !leve; ajustar(); },500);
+// ---- gravação em 3ª pessoa: astronauta do jogador ----
+let terceira = false, deFrente = true, gravador = null;
+const camFora = new THREE.PerspectiveCamera(65,1,.05,40);
+const astro = new THREE.Group(); astro.visible = false; cena.add(astro);
+const traje = new THREE.MeshStandardMaterial({color:0xe6e8ea,roughness:.6}), faixa = new THREE.MeshStandardMaterial({color:0xd9741f,roughness:.5});
+function peca(geo,mat,x,y,z,pai=astro){ const m = new THREE.Mesh(geo,mat); m.position.set(x,y,z); m.castShadow = true; pai.add(m); return m; }
+peca(new THREE.CylinderGeometry(.22,.17,.55,12),traje,0,1.08,.05);
+peca(new THREE.CylinderGeometry(.19,.19,.07,12),faixa,0,.85,.05);
+peca(new THREE.BoxGeometry(.3,.4,.16),faixa,0,1.14,.3);
+for(const x of [-.11,.11]){ peca(new THREE.CylinderGeometry(.09,.07,.75,10),traje,x,.43,.05); peca(new THREE.BoxGeometry(.15,.1,.25),faixa,x,.05,0); }
+const cabeca = new THREE.Group(); cabeca.position.set(0,1.56,.05); astro.add(cabeca);
+peca(new THREE.SphereGeometry(.2,20,16),traje,0,0,0,cabeca);
+peca(new THREE.SphereGeometry(.15,20,16),new THREE.MeshStandardMaterial({color:0x0b2538,metalness:.9,roughness:.15,emissive:0x0a3a4a}),0,0,-.09,cabeca);
+const bracos = [-1,1].map(lado=>({lado, osso:peca(new THREE.CylinderGeometry(1,1,1,8),traje,0,0,0), luva:peca(new THREE.SphereGeometry(.075,12,10),faixa,0,0,0)}));
+const ombro = new THREE.Vector3(), mao = new THREE.Vector3(), rumo = new THREE.Euler();
+function desenharTerceira(){
+  rumo.setFromQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()),'YXZ');
+  astro.position.set(corpo.position.x,0,corpo.position.z); astro.rotation.y = rumo.y;
+  cabeca.rotation.set(rumo.x,0,rumo.z); astro.updateMatrixWorld();
+  const vistas = maos.filter(m=>m.grupo.visible);
+  bracos.forEach(b=>{
+    ombro.set(b.lado*.24,1.3,.05);
+    const real = vistas.find(m=>(m.juntas[0].position.x<0?-1:1)===b.lado);
+    b.luva.visible = !real;
+    if(real) mao.copy(astro.worldToLocal(real.juntas[0].getWorldPosition(new THREE.Vector3())));
+    else mao.set(b.lado*.34,.85,0);
+    b.luva.position.copy(mao);
+    const v = mao.clone().sub(ombro), tam = v.length();
+    b.osso.scale.set(.06,tam,.06); b.osso.position.copy(ombro).addScaledVector(v,.5); b.osso.quaternion.setFromUnitVectors(cima,v.normalize());
+  });
+  const dist = deFrente ? -1.9 : 1.9, limite = THREE.MathUtils.clamp;
+  camFora.position.set(limite(corpo.position.x+Math.sin(rumo.y)*dist,-2.7,2.7),1.7,limite(corpo.position.z+Math.cos(rumo.y)*dist,-2.7,2.7));
+  camFora.lookAt(corpo.position.x,1.15,corpo.position.z);
+  camFora.aspect = innerWidth/innerHeight; camFora.updateProjectionMatrix();
+  astro.visible = true; painel.visible = mira.visible = false;
+  render.setScissorTest(false); render.setViewport(0,0,innerWidth,innerHeight); render.render(cena,camFora);
+  astro.visible = false; painel.visible = mira.visible = true;
+}
+const barraG = document.createElement('div');
+barraG.style.cssText = 'position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 22px);z-index:10;display:none;gap:8px;justify-content:center;flex-wrap:wrap';
+document.body.append(barraG);
+function botao(texto,pai,acao){ const b = document.createElement('button'); b.textContent = texto; b.onclick = acao; pai.append(b); return b; }
+const gravar = botao('● Gravar',barraG,()=>{
+  if(gravador && gravador.state==='recording') return gravador.stop();
+  try{
+    const tipo = ['video/mp4','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+    const partes = []; gravador = new MediaRecorder(render.domElement.captureStream(30),{mimeType:tipo});
+    gravador.ondataavailable = e=>partes.push(e.data);
+    gravador.onstop = ()=>{
+      gravar.textContent = '● Gravar';
+      salvarVideo.href = URL.createObjectURL(new Blob(partes,{type:tipo}));
+      salvarVideo.download = 'orion7.'+(tipo.includes('mp4')?'mp4':'webm'); salvarVideo.style.display = 'inline-block';
+    };
+    gravador.start(1000); gravar.textContent = '■ Parar';
+  }catch(e){ gravar.textContent = 'Este celular não grava aqui'; }
+});
+botao('Virar câmera',barraG,()=>deFrente=!deFrente);
+botao('Voltar',barraG,()=>{ if(gravador && gravador.state==='recording') gravador.stop(); terceira = false; barraG.style.display = 'none'; $('menu').hidden = false; $('centro').hidden = true; });
+const salvarVideo = document.createElement('a'); salvarVideo.textContent = 'Salvar vídeo';
+salvarVideo.style.cssText = 'display:none;padding:12px 20px;background:#d9741f;color:#fff;text-decoration:none'; barraG.append(salvarVideo);
+botao('Gravar vídeo (3ª pessoa)',$('menu'),()=>{
+  terceira = true; vr = false; ligarSom(); $('menu').hidden = true; $('centro').hidden = false; barraG.style.display = 'flex'; ajustar(); desenharLentes();
+});
+const raio = new THREE.Raycaster(), meio = new THREE.Vector2(), alvos = [monitor,terminal,chave,fusivel];
+let olhando = null, carga = 0; const relogio = new THREE.Clock();
+render.setAnimationLoop(()=>{
+  const dt = Math.min(relogio.getDelta(),.05);
+  if(sensor){ orientar(dt); }
+  else camera.rotation.set(arrasto.y,arrasto.x,0,'YXZ');
+  cena.updateMatrixWorld();
+  if($('menu').hidden){
+    raio.setFromCamera(meio,camera);
+    const hit = raio.intersectObjects(alvos)[0], obj = hit ? hit.object : null;
+    if(obj!==olhando){ olhando = obj; carga = 0; if(obj) dizer(obj.userData.nome,'Continue olhando...'); }
+    else if(obj && carga<1.5){ carga += dt; if(carga>=1.5) obj.userData.usar(); }
+    mira.scale.setScalar(obj && carga<1.5 ? 1+carga*2 : 1);
+  }
+  animar(dt); andar(dt); atualizarMaos();
+  if(terceira){ desenharTerceira(); return; }
+  const w = innerWidth, h = innerHeight;
+  if(!vr){ render.setScissorTest(false); render.setViewport(0,0,w,h); render.render(cena,camera); return; }
+  cena.updateMatrixWorld(); estereo.update(camera); render.setScissorTest(true);
+  [estereo.cameraL,estereo.cameraR].forEach((c,i)=>{ render.setViewport(i*w/2+(i?sepImg:-sepImg),0,w/2,h); render.setScissor(i*w/2,0,w/2,h); render.render(cena,c); });
+});
+</script>
+</body>
+</html>
